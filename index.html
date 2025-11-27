@@ -1,0 +1,776 @@
+import React, { useState, useEffect, useRef } from 'react';
+
+// --- 基础工具 ---
+const rand = (min, max) => Math.random() * (max - min) + min;
+const randInt = (min, max) => Math.floor(rand(min, max + 1));
+const toRoman = (num) => ["", "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"][num] || num;
+
+// --- 星球主题配置 ---
+const PLANET_THEMES = [
+    { id: 1, name: "Mercury", colors: [[190, 210], [30, 50]], size: 0.5,  txt: "text-gray-200" },
+    { id: 2, name: "Venus", colors: [[40, 60], [20, 40]], size: 0.8,    txt: "text-yellow-200" },
+    { id: 3, name: "Earth", colors: [[200, 230], [100, 130]], size: 0.9, txt: "text-blue-200" },
+    { id: 4, name: "Mars", colors: [[0, 20], [340, 360]], size: 0.7,    txt: "text-red-200" },
+    { id: 5, name: "Jupiter", colors: [[25, 45], [15, 35]], size: 2.4,  txt: "text-orange-200" },
+    { id: 6, name: "Saturn", colors: [[45, 65], [35, 55]], size: 2.0,   txt: "text-yellow-100" },
+    { id: 7, name: "Uranus", colors: [[170, 190], [160, 180]], size: 1.6, txt: "text-cyan-100" },
+    { id: 8, name: "Neptune", colors: [[220, 250], [200, 230]], size: 1.5, txt: "text-blue-300" },
+    { id: 9, name: "Pluto", colors: [[340, 360], [270, 290]], size: 0.4, txt: "text-purple-200" },
+    { id: 10, name: "The Sun", colors: [[0, 50], [320, 360]], size: 3.2, txt: "text-yellow-400" }
+];
+
+// --- 音频系统 (Web Audio API) ---
+const AudioEngine = {
+  ctx: null,
+  masterGain: null,
+  isPlaying: false,
+  sequenceInterval: null,
+  noteIndex: 0,
+  currentLevel: 1,
+
+  melodies: {
+    1: [392.00, 440.00, 493.88, 523.25], 
+    2: [261.63, 293.66, 329.63, 392.00], 
+    3: [220.00, 261.63, 329.63, 392.00], 
+    4: [196.00, 207.65, 246.94, 261.63], 
+    5: [110.00, 130.81, 164.81, 220.00], 
+    6: [293.66, 369.99, 440.00, 554.37], 
+    7: [440.00, 493.88, 554.37, 659.25], 
+    8: [146.83, 174.61, 220.00, 261.63], 
+    9: [329.63, 349.23, 415.30, 493.88], 
+    10: [110.00, 164.81, 220.00, 277.18, 329.63] 
+  },
+
+  init: () => {
+    if (AudioEngine.ctx) return;
+    const AudioContext = window.AudioContext || window.webkitAudioContext;
+    AudioEngine.ctx = new AudioContext();
+    AudioEngine.masterGain = AudioEngine.ctx.createGain();
+    // --- 音量调整：大幅提高 ---
+    AudioEngine.masterGain.gain.value = 0.5; 
+    AudioEngine.masterGain.connect(AudioEngine.ctx.destination);
+  },
+
+  playNote: (freq, duration) => {
+    if (!AudioEngine.ctx) return;
+    const osc = AudioEngine.ctx.createOscillator();
+    const gain = AudioEngine.ctx.createGain();
+    const type = AudioEngine.currentLevel > 5 ? 'triangle' : 'sine';
+    osc.type = type; 
+    osc.frequency.setValueAtTime(freq, AudioEngine.ctx.currentTime);
+    const now = AudioEngine.ctx.currentTime;
+    gain.gain.setValueAtTime(0, now);
+    gain.gain.linearRampToValueAtTime(0.3, now + 0.1); // 单音音量提升
+    gain.gain.exponentialRampToValueAtTime(0.001, now + duration + 2.0);
+    osc.connect(gain);
+    gain.connect(AudioEngine.masterGain);
+    osc.start(now);
+    osc.stop(now + duration + 2.5);
+  },
+
+  updateLevel: (level) => {
+      AudioEngine.currentLevel = level;
+      if (AudioEngine.drone && AudioEngine.ctx) {
+          const baseFreq = level === 10 ? 55.00 : (110.00 + (level * 5));
+          AudioEngine.drone.frequency.linearRampToValueAtTime(baseFreq, AudioEngine.ctx.currentTime + 2);
+      }
+  },
+
+  start: () => {
+    if (!AudioEngine.ctx) AudioEngine.init();
+    if (AudioEngine.isPlaying) return;
+    AudioEngine.ctx.resume();
+    AudioEngine.isPlaying = true;
+    AudioEngine.noteIndex = 0;
+    
+    // 低音 Drone
+    const droneOsc = AudioEngine.ctx.createOscillator();
+    droneOsc.frequency.value = 110.00; 
+    const droneGain = AudioEngine.ctx.createGain();
+    droneGain.gain.value = 0.2; // Drone 音量提升
+    droneOsc.connect(droneGain);
+    droneGain.connect(AudioEngine.masterGain);
+    droneOsc.start();
+    AudioEngine.drone = droneOsc;
+    
+    const bpm = 200; 
+    const noteDuration = 60 / bpm;
+    AudioEngine.sequenceInterval = setInterval(() => {
+        const melody = AudioEngine.melodies[AudioEngine.currentLevel] || AudioEngine.melodies[1];
+        let freq;
+        if (Math.random() > 0.3) {
+             freq = melody[AudioEngine.noteIndex % melody.length];
+             AudioEngine.noteIndex++;
+        } else {
+             freq = melody[Math.floor(Math.random() * melody.length)];
+        }
+        const detune = (Math.random() - 0.5) * 3; 
+        AudioEngine.playNote(freq + detune, noteDuration);
+    }, noteDuration * 1000);
+  },
+
+  stop: () => {
+    if (AudioEngine.sequenceInterval) clearInterval(AudioEngine.sequenceInterval);
+    if (AudioEngine.drone) {
+        AudioEngine.drone.stop();
+        AudioEngine.drone = null;
+    }
+    AudioEngine.isPlaying = false;
+  }
+};
+
+// --- 难度分级数学题生成器 (严格分级版) ---
+// 返回: { text: string, answer: number, time: number }
+const generateMathProblem = (level) => {
+  let a, b, c, answer, text;
+  let timeLimit = 20; 
+
+  const randDec = (min, max) => (randInt(min * 10, max * 10) / 10);
+
+  switch (level) {
+    // I Mercury: 纯两位数加法
+    case 1: 
+      a = randInt(10, 89); 
+      b = randInt(10, 99 - a); // 保证结果在 100 以内，或者稍微超过
+      // 确保非个位数
+      if(b < 10) b = 10;
+      text = `${a} + ${b}`; 
+      answer = a + b;
+      timeLimit = 20;
+      break;
+
+    // II Venus: 纯两位数减法
+    case 2: 
+      a = randInt(20, 99); 
+      b = randInt(10, a - 10); // 保证结果至少两位数
+      text = `${a} - ${b}`; 
+      answer = a - b;
+      timeLimit = 20;
+      break;
+
+    // III Earth: 三位数加减法
+    case 3: 
+      if (Math.random() > 0.5) {
+          a = randInt(100, 500); 
+          b = randInt(50, 400);
+          text = `${a} + ${b}`; 
+          answer = a + b;
+      } else {
+          a = randInt(200, 900); 
+          b = randInt(50, a - 50);
+          text = `${a} - ${b}`; 
+          answer = a - b;
+      }
+      timeLimit = 30;
+      break;
+
+    // IV Mars: 两位数 x 一位数 (乘数不为1)
+    case 4: 
+      a = randInt(12, 50); 
+      b = randInt(2, 9);
+      text = `${a} × ${b}`; 
+      answer = a * b;
+      timeLimit = 25;
+      break;
+
+    // V Jupiter: 两位数 / 一位数 (整除，商为两位数)
+    case 5: 
+      b = randInt(2, 9); // 除数
+      answer = randInt(11, 50); // 商 (两位数)
+      a = b * answer; // 被除数
+      text = `${a} ÷ ${b}`;
+      timeLimit = 30;
+      break;
+
+    // VI Saturn: 连加连减 (连续运算)
+    case 6: 
+      a = randInt(20, 80); 
+      b = randInt(10, 50); 
+      c = randInt(10, 40);
+      if (Math.random() > 0.5) {
+          // a + b - c
+          text = `${a} + ${b} - ${c}`; 
+          answer = a + b - c;
+      } else {
+          // a - b + c (保证第一步不为负)
+          if (a < b) [a,b] = [b,a];
+          text = `${a} - ${b} + ${c}`;
+          answer = a - b + c;
+      }
+      timeLimit = 40;
+      break;
+
+    // VII Uranus: 小数加减
+    case 7: 
+      a = randDec(1, 20); 
+      b = randDec(1, 10);
+      if (Math.random() > 0.5) {
+          text = `${a} + ${b}`; 
+          answer = parseFloat((a + b).toFixed(1));
+      } else {
+          // 保证结果非负
+          if (a < b) [a,b] = [b,a];
+          text = `${a} - ${b}`;
+          answer = parseFloat((a - b).toFixed(1));
+      }
+      timeLimit = 35;
+      break;
+
+    // VIII Neptune: 乘加/乘减混合 (优先级)
+    case 8: 
+      a = randInt(10, 30); 
+      b = randInt(2, 8); 
+      c = randInt(10, 50);
+      if (Math.random() > 0.5) {
+          // a * b + c
+          text = `${a} × ${b} + ${c}`; 
+          answer = a * b + c;
+      } else {
+          // c + a * b
+          text = `${c} + ${a} × ${b}`; 
+          answer = c + a * b;
+      }
+      timeLimit = 40;
+      break;
+
+    // IX Pluto: 小数乘法 或 复杂混合
+    case 9: 
+      a = randDec(1, 10); 
+      b = randInt(2, 9);
+      text = `${a} × ${b}`; 
+      answer = parseFloat((a * b).toFixed(1));
+      timeLimit = 45;
+      break;
+
+    // X Sun: 综合挑战 (括号)
+    case 10: 
+      a = randInt(10, 50); 
+      b = randInt(10, 50); 
+      c = randInt(2, 5);
+      // (a + b) * c
+      text = `(${a} + ${b}) × ${c}`; 
+      answer = (a + b) * c;
+      timeLimit = 50;
+      break;
+
+    default: 
+      text = "10 + 10"; answer = 20; timeLimit = 20;
+  }
+
+  return { text, answer, time: timeLimit };
+};
+
+const MathPlanetGame = () => {
+  const [gameState, setGameState] = useState('start'); 
+  const [question, setQuestion] = useState({ text: '', answer: 0 });
+  const [input, setInput] = useState('');
+  const [timeLeft, setTimeLeft] = useState(20);
+  const [totalTimeForQuestion, setTotalTimeForQuestion] = useState(20);
+  const [currentLevel, setCurrentLevel] = useState(1);
+  const [questionsAnswered, setQuestionsAnswered] = useState(0);
+  const [collectedPlanets, setCollectedPlanets] = useState([]);
+  const [audioEnabled, setAudioEnabled] = useState(false);
+  const [cameraAngle, setCameraAngle] = useState(0); 
+  const isDragging = useRef(false);
+  const lastMouseX = useRef(0);
+
+  const containerRef = useRef(null);
+  const canvasRef = useRef(null);
+  const particlesRef = useRef([]);
+  const animationRef = useRef(null);
+  const containerSize = useRef({ w: 0, h: 0 });
+  const timeRef = useRef(0);
+
+  // 音频初始化
+  useEffect(() => {
+    const handleInteraction = () => {
+        if (!audioEnabled) {
+            AudioEngine.init();
+            AudioEngine.start();
+            setAudioEnabled(true);
+        }
+    };
+    window.addEventListener('click', handleInteraction);
+    return () => window.removeEventListener('click', handleInteraction);
+  }, [audioEnabled]);
+
+  // 关卡音乐切换
+  useEffect(() => {
+      if (audioEnabled) {
+          AudioEngine.updateLevel(currentLevel);
+      }
+  }, [currentLevel, audioEnabled]);
+
+  // 倒计时
+  useEffect(() => {
+    let timer;
+    if (gameState === 'playing') {
+      timer = setInterval(() => {
+        setTimeLeft(p => {
+          if (p <= 1) {
+            triggerExplosion();
+            return 0;
+          }
+          return p - 1;
+        });
+      }, 1000);
+    }
+    return () => clearInterval(timer);
+  }, [gameState]);
+
+  const initParticles = (w, h) => {
+    const p = [];
+    const count = w < 600 ? 1000 : 1500;
+    for (let i = 0; i < count; i++) {
+      const isStar = Math.random() < 0.4;
+      p.push({
+        x: Math.random() * w,
+        y: Math.random() * h,
+        vx: (Math.random() - 0.5) * 1.5,
+        vy: (Math.random() - 0.5) * 1.5,
+        size: isStar ? rand(0.5, 1.2) : rand(1.5, 3.5),
+        mass: rand(0.8, 1.2),
+        drag: rand(0.92, 0.97),
+        baseHue: Math.random() * 360,
+        hue: Math.random() * 360, 
+        sat: 80,
+        light: 60, 
+        history: [],
+        maxHistory: isStar ? 0 : 4,
+        role: isStar ? 'star' : 'planet',
+        angle: Math.random() * Math.PI * 2,
+        orbitRadius: rand(20, 100),
+        offset: Math.random() * 100,
+        mapTargetId: i % 10, 
+        clusterId: i % 5,
+      });
+    }
+    return p;
+  };
+
+  useEffect(() => {
+    if (!containerRef.current) return;
+    const updateSize = () => {
+      containerSize.current = { w: containerRef.current.offsetWidth, h: containerRef.current.offsetHeight };
+      if (particlesRef.current.length === 0) {
+        particlesRef.current = initParticles(containerSize.current.w, containerSize.current.h);
+      }
+    };
+    window.addEventListener('resize', updateSize);
+    updateSize();
+    return () => window.removeEventListener('resize', updateSize);
+  }, []);
+
+  const handlePointerDown = (e) => {
+    if (gameState !== 'level_select' && gameState !== 'victory') return;
+    isDragging.current = true;
+    lastMouseX.current = e.clientX || e.touches[0].clientX;
+  };
+  const handlePointerMove = (e) => {
+    if (!isDragging.current) return;
+    const clientX = e.clientX || (e.touches && e.touches[0].clientX);
+    if (!clientX) return;
+    const deltaX = clientX - lastMouseX.current;
+    setCameraAngle(prev => prev + deltaX * 0.005);
+    lastMouseX.current = clientX;
+  };
+  const handlePointerUp = () => isDragging.current = false;
+
+  const enterLevelSelect = () => {
+    if(gameState === 'victory') setCollectedPlanets([]);
+    setGameState('level_select');
+  };
+
+  const selectLevel = (levelIdx) => {
+    if (collectedPlanets.includes(levelIdx)) return;
+    setCurrentLevel(levelIdx + 1);
+    setQuestionsAnswered(0);
+    startLevelFlow();
+  };
+
+  const startLevelFlow = () => {
+    setGameState('wandering');
+    setTimeout(() => {
+        setGameState('colliding');
+        setTimeout(() => {
+            nextQuestion();
+        }, 500);
+    }, 500);
+  };
+
+  const nextQuestion = () => {
+    const q = generateMathProblem(currentLevel);
+    setQuestion(q);
+    setGameState('playing');
+    setTimeLeft(q.time);
+    setTotalTimeForQuestion(q.time);
+    setInput('');
+  };
+
+  const triggerExplosion = () => {
+    setGameState('exploding');
+    setQuestionsAnswered(0);
+    setTimeout(() => setGameState('level_select'), 2000);
+  };
+
+  const checkAnswer = () => {
+    if (!input) return;
+    const val = parseFloat(input);
+    // 浮点数容差
+    if (Math.abs(val - question.answer) < 0.001) {
+       handleSuccess();
+    } else {
+       triggerExplosion();
+    }
+  };
+
+  const handleSuccess = () => {
+    setGameState('merging'); 
+    setQuestionsAnswered(prev => prev + 1);
+    setTimeout(() => {
+        if (questionsAnswered + 1 >= 10) {
+            handleLevelComplete();
+        } else {
+            startLevelFlow();
+        }
+    }, 1000);
+  };
+
+  const handleLevelComplete = () => {
+      const planetIdx = currentLevel - 1;
+      if (!collectedPlanets.includes(planetIdx)) {
+          const newCol = [...collectedPlanets, planetIdx];
+          setCollectedPlanets(newCol);
+          if (newCol.length >= 10) setGameState('victory');
+          else setGameState('level_complete');
+      } else {
+          setGameState('level_complete');
+      }
+  };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+
+    const render = () => {
+      const { w, h } = containerSize.current;
+      if (w === 0) return;
+      canvas.width = w; canvas.height = h;
+      const cx = w / 2; const cy = h / 2;
+      timeRef.current += 0.01;
+      const time = timeRef.current;
+
+      ctx.fillStyle = 'rgba(8, 10, 15, 0.4)'; 
+      ctx.fillRect(0, 0, w, h);
+      ctx.globalCompositeOperation = 'source-over';
+      
+      const mapPlanetPositions = [];
+      if (gameState === 'level_select' || gameState === 'victory') {
+         for(let i=0; i<10; i++) {
+             let orbitR, angle;
+             if (i === 9) { orbitR = 0; angle = 0; } 
+             else { orbitR = 80 + i * 35; angle = time * (0.15 / (i+1)) + (i * 1.5) + cameraAngle; }
+             const x3d = Math.cos(angle) * orbitR;
+             const z3d = Math.sin(angle) * orbitR;
+             const y3d = Math.sin(angle * 0.5 + time*0.2) * (i===9?0:30);
+             const fov = 600;
+             const scale = fov / (fov + z3d);
+             mapPlanetPositions[i] = { x: cx + x3d * scale, y: cy + y3d * scale, scale, z: z3d };
+         }
+      }
+
+      const currentTheme = PLANET_THEMES[currentLevel - 1] || PLANET_THEMES[0];
+
+      particlesRef.current.forEach(p => {
+        let tx = p.x, ty = p.y;
+        let force = 0.05;
+
+        if (p.role === 'star') {
+            p.x += Math.cos(time * 0.5 + p.clusterId) * 0.2;
+            p.y += Math.sin(time * 0.3 + p.offset) * 0.2;
+            if (p.x < 0) p.x = w; if (p.x > w) p.x = 0;
+            if (p.y < 0) p.y = h; if (p.y > h) p.y = 0;
+            const blink = (Math.sin(time * 3 + p.offset) + 1) / 2;
+            ctx.fillStyle = `hsla(${p.baseHue}, ${p.sat}%, ${p.light * blink}%, ${0.6 * blink})`;
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, p.size, 0, Math.PI*2);
+            ctx.fill();
+            return;
+        }
+
+        if (gameState === 'start') {
+            const r = p.orbitRadius * 6 + Math.sin(time * 4 + p.offset) * 30;
+            tx = cx + Math.cos(time * 0.2 + p.angle) * r;
+            ty = cy + Math.sin(time * 0.2 + p.angle) * r;
+            p.hue = (time * 40 + p.angle * 60) % 360; 
+            p.sat = 90; p.light = 60; 
+            force = 0.02;
+
+        } else if (gameState === 'level_select' || gameState === 'victory') {
+            const posData = mapPlanetPositions[p.mapTargetId];
+            const planetTheme = PLANET_THEMES[p.mapTargetId];
+            if (posData) {
+                const isCollected = collectedPlanets.includes(p.mapTargetId);
+                const isActive = isCollected || gameState === 'victory';
+                const theta = p.angle + time * 0.5; 
+                const phi = Math.acos(2 * (p.offset/100) - 1); 
+                const radius = planetTheme.size * 22 * (isActive ? 1 : 0.8) * Math.cbrt(p.mass);
+                const pulse = 1 + Math.sin(time * 3 + p.mapTargetId) * 0.05;
+                const r = radius * pulse;
+                const lx = r * Math.sin(phi) * Math.cos(theta);
+                const ly = r * Math.sin(phi) * Math.sin(theta);
+                tx = posData.x + lx * posData.scale;
+                ty = posData.y + ly * posData.scale;
+                if (isActive) {
+                    const colors = planetTheme.colors;
+                    const mix = (Math.sin(time + p.offset) + 1) / 2;
+                    p.hue = colors[0][0] + (colors[1][0] - colors[0][0]) * mix;
+                    p.sat = 80; p.light = 60; 
+                } else {
+                    p.hue = 220; p.sat = 20; p.light = 30;
+                }
+                force = 0.08;
+            }
+
+        } else if (gameState === 'wandering') {
+            const clusters = 5;
+            const cAngle = (p.clusterId / clusters) * Math.PI * 2 + time * 0.1;
+            const cDist = w * 0.15;
+            const clX = cx + Math.cos(cAngle) * cDist;
+            const clY = cy + Math.sin(cAngle) * cDist;
+            const noise = Math.sin(time * 2 + p.offset) * 60;
+            tx = clX + Math.cos(p.angle) * (30 + noise);
+            ty = clY + Math.sin(p.angle) * (30 + noise);
+            
+            const colors = currentTheme.colors;
+            const targetHue = colors[0][0] + (colors[1][0] - colors[0][0]) * 0.5;
+            p.hue = p.hue * 0.9 + targetHue * 0.1; 
+            p.sat = 80; p.light = 50;
+            force = 0.02;
+
+        } else if (gameState === 'colliding') {
+            const dx = cx - p.x;
+            const dy = cy - p.y;
+            const dist = Math.sqrt(dx*dx+dy*dy);
+            tx = cx; ty = cy;
+            force = (dist + 50) * 0.001;
+            p.light = 30; 
+            p.sat = 100;
+
+        } else if (gameState === 'merging') {
+            const dx = p.x - cx;
+            const dy = p.y - cy;
+            const dist = Math.sqrt(dx*dx+dy*dy) || 0.1;
+            const push = 5 * p.mass;
+            p.vx += (dx/dist) * push;
+            p.vy += (dy/dist) * push;
+            p.hue = Math.random() * 360;
+            p.light = 60;
+            force = 0;
+
+        } else if (gameState === 'exploding') {
+             p.vx += (Math.random()-0.5) * 10;
+             p.vy += (Math.random()-0.5) * 10;
+             p.hue = 0; p.sat = 60; p.light = 40;
+             force = 0;
+
+        } else {
+            // Playing
+            const colors = currentTheme.colors;
+            const mix = (Math.sin(time * 2 + p.offset) + 1) / 2;
+            p.hue = colors[0][0] + (colors[1][0] - colors[0][0]) * mix;
+            p.light = 50; 
+            let r = p.orbitRadius * currentTheme.size * 2.0;
+            const pulse = 1 + Math.sin(time * 3) * 0.02;
+            r *= pulse;
+            
+            tx = cx + Math.cos(time * 0.3 + p.angle) * r;
+            ty = cy + Math.sin(time * 0.3 + p.angle) * r;
+            if (currentTheme.name === 'Saturn' && p.offset > 60) {
+                tx = cx + Math.cos(time + p.angle) * r * 2.0;
+                ty = cy + Math.sin(time + p.angle) * r * 0.5;
+            }
+            force = 0.05;
+        }
+
+        if (force > 0) {
+            p.vx += (tx - p.x) * force;
+            p.vy += (ty - p.y) * force;
+        }
+        p.vx *= p.drag; p.vy *= p.drag;
+        p.x += p.vx; p.y += p.vy;
+
+        ctx.beginPath();
+        const renderSize = p.size * (gameState==='colliding' ? 0.5 : 1);
+        ctx.arc(p.x, p.y, renderSize, 0, Math.PI*2);
+        ctx.fillStyle = `hsla(${p.hue}, ${p.sat}%, ${p.light}%, 0.9)`;
+        ctx.fill();
+      });
+
+      // 3D 标签
+      if (gameState === 'level_select' || gameState === 'victory') {
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          mapPlanetPositions.forEach((pos, i) => {
+              if (pos.z > -300 || gameState === 'victory') {
+                  const isCollected = collectedPlanets.includes(i);
+                  const name = PLANET_THEMES[i].name;
+                  const roman = toRoman(i + 1);
+                  ctx.font = `bold ${14 * pos.scale}px Arial`;
+                  ctx.fillStyle = isCollected ? '#4ade80' : 'rgba(255,255,255,0.5)';
+                  ctx.fillText(`${roman}. ${name.toUpperCase()}`, pos.x, pos.y + 45 * pos.scale);
+                  if (isCollected) {
+                      ctx.font = `${18 * pos.scale}px Arial`;
+                      ctx.fillText("✓", pos.x, pos.y - 35 * pos.scale);
+                  }
+              }
+          });
+          if (!isDragging.current) {
+               ctx.fillStyle = 'rgba(255,255,255,0.2)';
+               ctx.font = '12px Arial';
+               ctx.fillText("< DRAG UNIVERSE >", cx, h - 50);
+          }
+      }
+      animationRef.current = requestAnimationFrame(render);
+    };
+    render();
+    return () => cancelAnimationFrame(animationRef.current);
+  }, [gameState, currentLevel, cameraAngle, collectedPlanets]);
+
+  const handleCanvasClick = (e) => {
+    if (gameState !== 'level_select' && gameState !== 'victory') return;
+    const rect = canvasRef.current.getBoundingClientRect();
+    const clickX = e.clientX - rect.left;
+    const clickY = e.clientY - rect.top;
+    const w = containerSize.current.w; const h = containerSize.current.h;
+    const cx = w/2; const cy = h/2;
+    const time = timeRef.current;
+    for(let i=0; i<10; i++) {
+         let orbitR = i === 9 ? 0 : (80 + i * 35); 
+         const angle = time * (0.15 / (i+1)) + (i * 1.5) + cameraAngle;
+         const x3d = Math.cos(angle) * orbitR;
+         const z3d = Math.sin(angle) * orbitR;
+         const y3d = Math.sin(angle * 0.5 + time*0.2) * (i===9?0:30);
+         const scale = 600 / (600 + z3d);
+         const x2d = cx + x3d * scale;
+         const y2d = cy + y3d * scale;
+         const dist = Math.sqrt((clickX-x2d)**2 + (clickY-y2d)**2);
+         if (dist < 50 * scale && z3d > -300) {
+             selectLevel(i);
+             break;
+         }
+    }
+  };
+
+  const handleInput = (val) => {
+    if (gameState !== 'playing') return;
+    if (val === 'C') setInput('');
+    else if (val === 'DEL') setInput(p => p.slice(0, -1));
+    else if (input.length < 12) setInput(p => p + val);
+  };
+
+  return (
+    <div 
+        ref={containerRef} 
+        className="w-full h-screen bg-black flex flex-col font-sans text-white relative overflow-hidden select-none"
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerLeave={handlePointerUp}
+    >
+      <canvas ref={canvasRef} className="absolute inset-0 z-0 cursor-pointer" onClick={handleCanvasClick} />
+
+      {gameState === 'playing' && (
+        <div className="relative z-20 p-4 w-full flex flex-col gap-2 pointer-events-none bg-gradient-to-b from-black/50 to-transparent">
+            <div className="flex justify-between items-center">
+                <div className={`text-xl font-bold drop-shadow-md flex items-center gap-2 ${PLANET_THEMES[currentLevel-1].txt}`}>
+                    <span className="text-sm text-white/40">{toRoman(currentLevel)}</span>
+                    {PLANET_THEMES[currentLevel-1].name}
+                </div>
+                <div className="text-sm text-white/50">{questionsAnswered} / 10</div>
+            </div>
+            <div className="flex gap-2 justify-center mt-1">
+                {Array.from({length: 10}).map((_, i) => {
+                    const isDone = i < questionsAnswered;
+                    return (
+                        <div 
+                            key={i}
+                            className={`w-3 h-3 rounded-full transition-all duration-500 
+                                ${isDone ? 'shadow-[0_0_10px_#ffffff] scale-110' : 'bg-white/10'}
+                            `}
+                            style={{
+                                animation: isDone ? `pulse ${1 + i*0.1}s infinite` : 'none',
+                                backgroundColor: isDone ? `hsl(${i * 36}, 85%, 60%)` : 'rgba(255,255,255,0.1)' 
+                            }}
+                        />
+                    );
+                })}
+            </div>
+        </div>
+      )}
+      
+      <div className={`absolute top-0 left-0 h-1 bg-gradient-to-r from-red-800 via-yellow-600 to-cyan-600 z-30 transition-all duration-300 ${gameState==='playing'?'opacity-100':'opacity-0'}`} style={{width: `${(timeLeft/totalTimeForQuestion)*100}%`}} />
+
+      <div className="flex-grow flex flex-col items-center justify-center relative z-20 pointer-events-none">
+         {gameState === 'start' && (
+             <div className="pointer-events-auto cursor-pointer text-center" onClick={enterLevelSelect}>
+                 <h1 className="text-7xl font-black text-transparent bg-clip-text bg-gradient-to-r from-cyan-700 via-blue-600 to-purple-700 drop-shadow-lg mb-4">SOLAR<br/>GENESIS</h1>
+                 <p className="text-white/40 tracking-[0.3em] text-sm">CLICK TO INITIALIZE AUDIO & SYSTEM</p>
+             </div>
+         )}
+         {gameState === 'level_select' && (
+             <div className="absolute bottom-10 pointer-events-auto">
+                 <div className="text-white/30 text-xs uppercase tracking-widest bg-black/20 px-4 py-2 rounded-full">Drag to Rotate • Tap Planet</div>
+             </div>
+         )}
+         {gameState === 'playing' && (
+             <div className="flex flex-col items-center gap-6 animate-in zoom-in duration-500 w-full px-4">
+                 {/* 算式显示: 根据长度自适应字体大小 */}
+                 <div className={`${question.text.length > 12 ? 'text-5xl' : 'text-7xl'} md:${question.text.length > 12 ? 'text-7xl' : 'text-8xl'} font-black text-yellow-100 drop-shadow-[0_5px_10px_rgba(0,0,0,0.8)] tracking-wider text-center break-words w-full`}>
+                    {question.text.split('=')[0]}
+                 </div>
+                 <div className="text-7xl font-bold text-cyan-300 drop-shadow-[0_0_25px_rgba(34,211,238,0.6)] flex items-center">
+                    <span className="text-yellow-500 mr-4">=</span>
+                    {input}
+                    <span className="w-6 h-10 bg-green-500/80 ml-2 animate-retro-blink inline-block shadow-[0_0_5px_#4ade80]"></span>
+                 </div>
+             </div>
+         )}
+         {gameState === 'level_complete' && (
+             <div className="pointer-events-auto cursor-pointer bg-black/40 backdrop-blur-md p-8 rounded-3xl border border-white/10 text-center animate-in zoom-in shadow-2xl" onClick={enterLevelSelect}>
+                 <h2 className="text-5xl font-bold text-green-500/80 mb-2">STABILIZED</h2>
+                 <p className="text-white/60 text-lg mb-6">{PLANET_THEMES[currentLevel-1].name} Secured.</p>
+                 <button className="px-8 py-2 bg-white/5 rounded-full border border-white/20 hover:bg-white/10 transition-all text-sm tracking-widest">CONTINUE</button>
+             </div>
+         )}
+         {gameState === 'victory' && (
+             <div className="pointer-events-auto cursor-pointer text-center" onClick={enterLevelSelect}>
+                 <h1 className="text-6xl font-black text-yellow-500/80 drop-shadow-lg animate-bounce">CIVILIZATION<br/>AWAKENED</h1>
+             </div>
+         )}
+         {gameState === 'exploding' && <div className="text-8xl font-black text-red-800/80 drop-shadow-lg">FAILURE</div>}
+      </div>
+
+      <div className={`w-full max-w-md mx-auto p-4 transition-all duration-300 ${gameState==='playing'?'translate-y-0 opacity-100':'translate-y-20 opacity-0 pointer-events-none'}`}>
+          <div className="bg-gray-900/90 backdrop-blur-md border border-white/10 rounded-2xl p-4 shadow-2xl relative z-30 pointer-events-auto">
+              <div className="grid grid-cols-4 gap-2">
+                  {['7','8','9','C','4','5','6','DEL','1','2','3','.'].map(btn => (
+                      <button key={btn} onClick={() => handleInput(btn)} className={`h-14 rounded-lg text-2xl font-bold transition-all active:scale-95 border border-white/5 text-gray-300 ${['C','DEL'].includes(btn)?'bg-red-900/30 text-red-300':'bg-white/5 hover:bg-white/10'}`}>{btn}</button>
+                  ))}
+                  <div className="col-span-1"><button onClick={() => handleInput('0')} className="w-full h-14 rounded-lg text-2xl font-bold bg-white/5 hover:bg-white/10 border border-white/5 active:scale-95 text-gray-300">0</button></div>
+                  <button onClick={checkAnswer} className="col-span-3 bg-gradient-to-r from-cyan-700 to-blue-800 h-14 rounded-xl font-black text-xl tracking-widest shadow-lg active:scale-95 hover:brightness-110 text-gray-200 border border-white/10">ENGAGE</button>
+              </div>
+          </div>
+      </div>
+
+      <style>{`
+        @keyframes pulse { 0% { opacity: 0.6; transform: scale(1); } 50% { opacity: 1; transform: scale(1.2); } 100% { opacity: 0.6; transform: scale(1); } }
+        @keyframes retro-blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
+        .animate-retro-blink { animation: retro-blink 1s step-end infinite; }
+      `}</style>
+    </div>
+  );
+};
+
+export default MathPlanetGame;
